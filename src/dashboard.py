@@ -1,3 +1,4 @@
+from src.ui_style import style_figure
 from src.trends import compute_trends
 import streamlit as st
 import html
