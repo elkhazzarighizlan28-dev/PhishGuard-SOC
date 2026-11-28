@@ -772,11 +772,6 @@ def build_threat_profile(data: Mapping[str, Any]) -> dict[str, int]:
 
     return {category: clamp(value) for category, value in profile.items()}
 
-
-# ============================================================
-# ANALYSE (mise en cache par contenu, jamais par nom de fichier)
-# ============================================================
-
 def format_size(size: int) -> str:
     value = float(size)
     for unit in ("o", "Ko", "Mo"):
@@ -786,7 +781,7 @@ def format_size(size: int) -> str:
     return f"{value:.1f} Go"
 
 
-def summarize_attachments(raw_attachments: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+def summarize_attachments(raw_attachments: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
     """Garde nom, type, taille, SHA-256 et alertes. Jamais le contenu binaire."""
     try:
         analyzed = analyze_attachments(list(raw_attachments)[:MAX_ATTACHMENTS])
