@@ -1,3 +1,8 @@
+from src.trends import compute_trends
+import streamlit as st
+import html
+
+import plotly.graph_objects as go
 import streamlit as st
 
 from src.incident_manager import (
@@ -38,6 +43,87 @@ def render_audit_integrity():
                 f"{report['reason']}"
             )
             st.caption(f"{report['checked_events']} événement(s) dans la chaîne.")
+LEVEL_COLORS = {
+    "CRITICAL": "#ef4444",
+    "HIGH": "#f97316",
+    "MEDIUM": "#eab308",
+    "LOW": "#22c55e",
+}
+
+
+def _show_chart(fig, key):
+    try:
+        st.plotly_chart(fig, width="stretch", key=key)
+    except Exception:  # noqa: BLE001 — anciennes versions de Streamlit
+        st.plotly_chart(fig, use_container_width=True, key=key)
+
+
+def render_trends(incidents):
+    st.markdown("**Trends**")
+
+    if not incidents:
+        st.info("Pas encore assez de données pour afficher des tendances.")
+        return
+
+    trends = compute_trends(incidents)
+
+    c1, c2, c3 = st.columns(3)
+    average = trends["average_score"]
+    c1.metric("Average risk score", f"{average}/100" if average is not None else "—")
+    c2.metric("Closed rate", f'{trends["closed_rate"]} %')
+    c3.metric("Days with incidents", sum(1 for _, count in trends["per_day"] if count))
+
+    left, right = st.columns(2)
+
+    with left:
+        days = trends["per_day"]
+        fig = go.Figure(go.Bar(
+            x=[day for day, _ in days],
+            y=[count for _, count in days],
+            marker_color="#22d3ee",
+        ))
+        fig.update_layout(title="Incidents per day", height=300, margin={"t": 50, "b": 20})
+        _show_chart(fig, "dash_trend_days")
+
+    with right:
+        levels = [(k, v) for k, v in trends["by_level"].items() if v > 0]
+        fig = go.Figure(go.Pie(
+            labels=[html.escape(k) for k, _ in levels],
+            values=[v for _, v in levels],
+            hole=0.55,
+            marker={"colors": [LEVEL_COLORS.get(k, "#64748b") for k, _ in levels]},
+            sort=False,
+        ))
+        fig.update_layout(title="Incidents by risk level", height=300, margin={"t": 50, "b": 20})
+        _show_chart(fig, "dash_trend_levels")
+
+    left, right = st.columns(2)
+
+    with left:
+        statuses = trends["by_status"]
+        fig = go.Figure(go.Bar(
+            x=[html.escape(k) for k in statuses],
+            y=list(statuses.values()),
+            marker_color="#a78bfa",
+        ))
+        fig.update_layout(title="Incidents by status", height=300, margin={"t": 50, "b": 20})
+        _show_chart(fig, "dash_trend_status")
+
+    with right:
+        domains = trends["top_domains"]
+        fig = go.Figure(go.Bar(
+            x=[count for _, count in domains],
+            y=[html.escape(domain) for domain, _ in domains],
+            orientation="h",
+            marker_color="#f97316",
+        ))
+        fig.update_layout(
+            title="Top sender domains",
+            height=300,
+            margin={"t": 50, "b": 20},
+            yaxis={"autorange": "reversed"},
+        )
+        _show_chart(fig, "dash_trend_domains")
 
 
 def render_dashboard():
@@ -199,6 +285,11 @@ def render_dashboard():
         max_chars=5000,
         key=f"dash_note_{incident_id}",
     )
+    st.divider()
+    render_audit_integrity()
+
+    st.divider()
+    render_trends(incidents)
 
     if st.button("Save Investigation", type="primary", key=f"dash_save_{incident_id}"):
         success = update_incident_status(incident_id, new_status, analyst_note)
