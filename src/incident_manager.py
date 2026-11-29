@@ -1,6 +1,7 @@
 import hashlib
 import hmac
 import json
+import re
 import sqlite3
 import uuid
 
@@ -18,6 +19,10 @@ INCIDENT_STATUSES = {
     "FALSE_POSITIVE",
 }
 
+MAX_NOTE_LENGTH = 5000
+MAX_TAGS_PER_INCIDENT = 10
+TAG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,29}$")
+
 
 def utc_now() -> str:
     return datetime.now(timezone.utc).isoformat()
@@ -33,6 +38,7 @@ def _calculate_audit_hash(
     new_status: str | None,
     created_at: str,
     previous_hash: str | None,
+    detail: str | None = None,
 ) -> str:
     payload = {
         "id": event_id,
@@ -44,6 +50,11 @@ def _calculate_audit_hash(
         "created_at": created_at,
         "previous_hash": previous_hash,
     }
+
+    # La clé « detail » n'entre dans le hash que si elle existe : les événements
+    # créés avant l'ajout des notes et des tags gardent exactement le même hash.
+    if detail is not None:
+        payload["detail"] = detail
 
     canonical_data = json.dumps(
         payload,
@@ -128,6 +139,11 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
                 "ALTER TABLE incident_audit_logs ADD COLUMN event_hash TEXT"
             )
 
+        if "detail" not in audit_columns:
+            connection.execute(
+                "ALTER TABLE incident_audit_logs ADD COLUMN detail TEXT"
+            )
+
         # Backfill only a completely legacy chain.
         legacy_events = connection.execute("""
             SELECT id, incident_id, actor, action,
@@ -171,6 +187,37 @@ def init_db(db_path: str | Path = DEFAULT_DB_PATH) -> None:
             ON incident_audit_logs(incident_id, created_at)
         """)
 
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS incident_notes (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                incident_id TEXT NOT NULL,
+                author TEXT NOT NULL,
+                body TEXT NOT NULL,
+                body_sha256 TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                FOREIGN KEY (incident_id)
+                    REFERENCES incidents(id)
+                    ON DELETE CASCADE
+            )
+        """)
+
+        connection.execute("""
+            CREATE INDEX IF NOT EXISTS idx_notes_incident
+            ON incident_notes(incident_id, id)
+        """)
+
+        connection.execute("""
+            CREATE TABLE IF NOT EXISTS incident_tags (
+                incident_id TEXT NOT NULL,
+                tag TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (incident_id, tag),
+                FOREIGN KEY (incident_id)
+                    REFERENCES incidents(id)
+                    ON DELETE CASCADE
+            )
+        """)
+
         connection.commit()
     finally:
         connection.close()
@@ -190,6 +237,7 @@ def _record_audit_event(
     action: str,
     old_status: str | None = None,
     new_status: str | None = None,
+    detail: str | None = None,
 ) -> None:
     previous_event = connection.execute("""
         SELECT event_hash
@@ -214,16 +262,17 @@ def _record_audit_event(
     cursor = connection.execute("""
         INSERT INTO incident_audit_logs (
             incident_id, actor, action,
-            old_status, new_status, created_at,
+            old_status, new_status, detail, created_at,
             previous_hash, event_hash
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, NULL)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, NULL)
     """, (
         incident_id,
         actor,
         action,
         old_status,
         new_status,
+        detail,
         created_at,
         previous_hash,
     ))
@@ -239,6 +288,7 @@ def _record_audit_event(
         new_status=new_status,
         created_at=created_at,
         previous_hash=previous_hash,
+        detail=detail,
     )
 
     connection.execute("""
@@ -433,6 +483,302 @@ def update_incident_status(
         connection.close()
 
 
+# ============================================================
+# NOTES D'INVESTIGATION (ajout seul : jamais modifiées ni supprimées)
+# ============================================================
+
+def add_note(
+    incident_id: str,
+    body: str,
+    db_path: str | Path = DEFAULT_DB_PATH,
+    actor: str = "local-analyst",
+) -> int | None:
+    """Ajoute une note. Retourne son id, ou None si l'incident n'existe pas."""
+    if not isinstance(body, str):
+        raise TypeError("note body must be a string")
+
+    text = body.strip()
+
+    if not text:
+        raise ValueError("note body must not be empty")
+
+    if len(text) > MAX_NOTE_LENGTH:
+        raise ValueError(f"note body must not exceed {MAX_NOTE_LENGTH} characters")
+
+    actor = _validate_actor(actor)
+    digest = hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+    connection = get_connection(db_path)
+
+    try:
+        with connection:
+            exists = connection.execute(
+                "SELECT 1 FROM incidents WHERE id = ?",
+                (incident_id,),
+            ).fetchone()
+
+            if exists is None:
+                return None
+
+            cursor = connection.execute(
+                """
+                INSERT INTO incident_notes (
+                    incident_id, author, body, body_sha256, created_at
+                )
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (incident_id, actor, text, digest, utc_now()),
+            )
+            note_id = cursor.lastrowid
+
+            _record_audit_event(
+                connection=connection,
+                incident_id=incident_id,
+                actor=actor,
+                action="NOTE_ADDED",
+                detail=f"note:{note_id} sha256:{digest}",
+            )
+
+        return note_id
+    finally:
+        connection.close()
+
+
+def list_notes(
+    incident_id: str,
+    limit: int = 100,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> list[dict[str, Any]]:
+    if type(limit) is not int or not 1 <= limit <= 1000:
+        raise ValueError("limit must be between 1 and 1000")
+
+    connection = get_connection(db_path)
+
+    try:
+        rows = connection.execute(
+            """
+            SELECT id, incident_id, author, body, body_sha256, created_at
+            FROM incident_notes
+            WHERE incident_id = ?
+            ORDER BY id DESC
+            LIMIT ?
+            """,
+            (incident_id, limit),
+        ).fetchall()
+
+        return [dict(row) for row in rows]
+    finally:
+        connection.close()
+
+
+def verify_notes(
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, Any]:
+    """Vérifie que chaque note correspond à son empreinte et à la chaîne d'audit."""
+    connection = get_connection(db_path)
+
+    try:
+        notes = connection.execute(
+            "SELECT id, body, body_sha256 FROM incident_notes ORDER BY id"
+        ).fetchall()
+
+        logged = {
+            row["detail"]
+            for row in connection.execute(
+                "SELECT detail FROM incident_audit_logs WHERE action = 'NOTE_ADDED'"
+            ).fetchall()
+        }
+
+        present = set()
+
+        for note in notes:
+            digest = hashlib.sha256(note["body"].encode("utf-8")).hexdigest()
+            expected_detail = f"note:{note['id']} sha256:{digest}"
+
+            if not hmac.compare_digest(digest, note["body_sha256"] or ""):
+                return {
+                    "valid": False,
+                    "checked_notes": len(notes),
+                    "invalid_note_id": note["id"],
+                    "reason": "Note content does not match its stored hash",
+                }
+
+            if expected_detail not in logged:
+                return {
+                    "valid": False,
+                    "checked_notes": len(notes),
+                    "invalid_note_id": note["id"],
+                    "reason": "Note is not recorded in the audit chain",
+                }
+
+            present.add(expected_detail)
+
+        if logged - present:
+            return {
+                "valid": False,
+                "checked_notes": len(notes),
+                "invalid_note_id": None,
+                "reason": "A note recorded in the audit chain is missing",
+            }
+
+        return {
+            "valid": True,
+            "checked_notes": len(notes),
+            "invalid_note_id": None,
+            "reason": "Notes integrity verified",
+        }
+    finally:
+        connection.close()
+
+
+# ============================================================
+# TAGS
+# ============================================================
+
+def _normalize_tag(tag: str) -> str:
+    if not isinstance(tag, str):
+        raise TypeError("tag must be a string")
+
+    normalized = tag.strip().lower()
+
+    if not TAG_RE.match(normalized):
+        raise ValueError(
+            "invalid tag: use 1 to 30 lowercase letters, digits, '-' or '_'"
+        )
+
+    return normalized
+
+
+def add_tag(
+    incident_id: str,
+    tag: str,
+    db_path: str | Path = DEFAULT_DB_PATH,
+    actor: str = "local-analyst",
+) -> bool:
+    """True si le tag a été ajouté ; False s'il existait déjà ou si l'incident est inconnu."""
+    normalized = _normalize_tag(tag)
+    actor = _validate_actor(actor)
+
+    connection = get_connection(db_path)
+
+    try:
+        with connection:
+            exists = connection.execute(
+                "SELECT 1 FROM incidents WHERE id = ?",
+                (incident_id,),
+            ).fetchone()
+
+            if exists is None:
+                return False
+
+            current = {
+                row["tag"]
+                for row in connection.execute(
+                    "SELECT tag FROM incident_tags WHERE incident_id = ?",
+                    (incident_id,),
+                ).fetchall()
+            }
+
+            if normalized in current:
+                return False
+
+            if len(current) >= MAX_TAGS_PER_INCIDENT:
+                raise ValueError(
+                    f"an incident cannot have more than {MAX_TAGS_PER_INCIDENT} tags"
+                )
+
+            connection.execute(
+                "INSERT INTO incident_tags (incident_id, tag, created_at) "
+                "VALUES (?, ?, ?)",
+                (incident_id, normalized, utc_now()),
+            )
+
+            _record_audit_event(
+                connection=connection,
+                incident_id=incident_id,
+                actor=actor,
+                action="TAG_ADDED",
+                detail=normalized,
+            )
+
+        return True
+    finally:
+        connection.close()
+
+
+def remove_tag(
+    incident_id: str,
+    tag: str,
+    db_path: str | Path = DEFAULT_DB_PATH,
+    actor: str = "local-analyst",
+) -> bool:
+    """True si le tag a été retiré ; False s'il n'était pas présent."""
+    normalized = _normalize_tag(tag)
+    actor = _validate_actor(actor)
+
+    connection = get_connection(db_path)
+
+    try:
+        with connection:
+            cursor = connection.execute(
+                "DELETE FROM incident_tags WHERE incident_id = ? AND tag = ?",
+                (incident_id, normalized),
+            )
+
+            if cursor.rowcount == 0:
+                return False
+
+            _record_audit_event(
+                connection=connection,
+                incident_id=incident_id,
+                actor=actor,
+                action="TAG_REMOVED",
+                detail=normalized,
+            )
+
+        return True
+    finally:
+        connection.close()
+
+
+def list_tags(
+    incident_id: str,
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> list[str]:
+    connection = get_connection(db_path)
+
+    try:
+        rows = connection.execute(
+            "SELECT tag FROM incident_tags WHERE incident_id = ? ORDER BY tag",
+            (incident_id,),
+        ).fetchall()
+
+        return [row["tag"] for row in rows]
+    finally:
+        connection.close()
+
+
+def list_tags_by_incident(
+    db_path: str | Path = DEFAULT_DB_PATH,
+) -> dict[str, list[str]]:
+    """Tous les tags, regroupés par id d'incident (une seule requête)."""
+    connection = get_connection(db_path)
+
+    try:
+        rows = connection.execute(
+            "SELECT incident_id, tag FROM incident_tags ORDER BY tag"
+        ).fetchall()
+
+        grouped: dict[str, list[str]] = {}
+
+        for row in rows:
+            grouped.setdefault(row["incident_id"], []).append(row["tag"])
+
+        return grouped
+    finally:
+        connection.close()
+
+
 def list_audit_events(
     incident_id: str,
     limit: int = 100,
@@ -447,7 +793,7 @@ def list_audit_events(
         rows = connection.execute(
             """
             SELECT id, incident_id, actor, action,
-                   old_status, new_status, created_at
+                   old_status, new_status, detail, created_at
             FROM incident_audit_logs
             WHERE incident_id = ?
             ORDER BY id DESC
@@ -468,7 +814,7 @@ def verify_audit_chain(
     try:
         events = connection.execute("""
             SELECT id, incident_id, actor, action,
-                   old_status, new_status, created_at,
+                   old_status, new_status, detail, created_at,
                    previous_hash, event_hash
             FROM incident_audit_logs
             ORDER BY id
@@ -494,6 +840,7 @@ def verify_audit_chain(
                 new_status=event["new_status"],
                 created_at=event["created_at"],
                 previous_hash=event["previous_hash"],
+                detail=event["detail"],
             )
 
             stored_hash = event["event_hash"] or ""

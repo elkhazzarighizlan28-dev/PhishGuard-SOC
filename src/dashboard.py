@@ -1,49 +1,34 @@
-from src.ui_style import style_figure
-from src.trends import compute_trends
-import streamlit as st
 import html
 
 import plotly.graph_objects as go
 import streamlit as st
 
 from src.incident_manager import (
-    init_db,
-    list_incidents,
+    MAX_NOTE_LENGTH,
+    add_note,
+    add_tag,
     get_incident,
-    update_incident_status,
+    init_db,
     list_audit_events,
+    list_incidents,
+    list_notes,
+    list_tags,
+    list_tags_by_incident,
+    remove_tag,
+    update_incident_status,
     verify_audit_chain,
+    verify_notes,
 )
-
 from src.report_generator import (
     generate_pdf_report,
     generate_json_report,
     calculate_sha256,
 )
+from src.trends import compute_trends
+from src.ui_style import style_figure
 
 STATUS_OPTIONS = ["NEW", "INVESTIGATING", "RESOLVED", "FALSE_POSITIVE"]
 
-def render_audit_integrity():
-    st.markdown("**Audit Integrity**")
-    st.caption("Vérifie que l'historique des actions n'a pas été modifié après coup.")
-
-    if st.button("Vérifier l'intégrité de l'audit", key="dash_verify_chain"):
-        try:
-            report = verify_audit_chain()
-        except Exception:  # noqa: BLE001
-            st.error("Impossible de vérifier la chaîne d'audit.")
-            return
-
-        if report["valid"]:
-            st.success(
-                f"Chaîne d'audit intègre : {report['checked_events']} événement(s) vérifié(s)."
-            )
-        else:
-            st.error(
-                f"Intégrité compromise à l'événement #{report['invalid_event_id']} : "
-                f"{report['reason']}"
-            )
-            st.caption(f"{report['checked_events']} événement(s) dans la chaîne.")
 LEVEL_COLORS = {
     "CRITICAL": "#ef4444",
     "HIGH": "#f97316",
@@ -53,10 +38,44 @@ LEVEL_COLORS = {
 
 
 def _show_chart(fig, key):
+    style_figure(fig, 300)
     try:
         st.plotly_chart(fig, width="stretch", key=key)
     except Exception:  # noqa: BLE001 — anciennes versions de Streamlit
         st.plotly_chart(fig, use_container_width=True, key=key)
+
+
+def render_audit_integrity():
+    st.markdown("**Audit Integrity**")
+    st.caption(
+        "Vérifie que l'historique des actions et les notes n'ont pas été modifiés après coup."
+    )
+
+    if not st.button("Vérifier l'intégrité de l'audit", key="dash_verify_chain"):
+        return
+
+    try:
+        chain = verify_audit_chain()
+        notes = verify_notes()
+    except Exception:  # noqa: BLE001
+        st.error("Impossible de vérifier l'intégrité.")
+        return
+
+    if chain["valid"]:
+        st.success(
+            f"Chaîne d'audit intègre : {chain['checked_events']} événement(s) vérifié(s)."
+        )
+    else:
+        st.error(
+            f"Intégrité compromise à l'événement #{chain['invalid_event_id']} : "
+            f"{chain['reason']}"
+        )
+
+    if notes["valid"]:
+        st.success(f"Notes intègres : {notes['checked_notes']} note(s) vérifiée(s).")
+    else:
+        where = f" (note #{notes['invalid_note_id']})" if notes["invalid_note_id"] else ""
+        st.error(f"Intégrité des notes compromise{where} : {notes['reason']}")
 
 
 def render_trends(incidents):
@@ -83,7 +102,7 @@ def render_trends(incidents):
             y=[count for _, count in days],
             marker_color="#22d3ee",
         ))
-        fig.update_layout(title="Incidents per day", height=300, margin={"t": 50, "b": 20})
+        fig.update_layout(title="Incidents per day")
         _show_chart(fig, "dash_trend_days")
 
     with right:
@@ -95,7 +114,7 @@ def render_trends(incidents):
             marker={"colors": [LEVEL_COLORS.get(k, "#64748b") for k, _ in levels]},
             sort=False,
         ))
-        fig.update_layout(title="Incidents by risk level", height=300, margin={"t": 50, "b": 20})
+        fig.update_layout(title="Incidents by risk level")
         _show_chart(fig, "dash_trend_levels")
 
     left, right = st.columns(2)
@@ -107,7 +126,7 @@ def render_trends(incidents):
             y=list(statuses.values()),
             marker_color="#a78bfa",
         ))
-        fig.update_layout(title="Incidents by status", height=300, margin={"t": 50, "b": 20})
+        fig.update_layout(title="Incidents by status")
         _show_chart(fig, "dash_trend_status")
 
     with right:
@@ -118,17 +137,83 @@ def render_trends(incidents):
             orientation="h",
             marker_color="#f97316",
         ))
-        fig.update_layout(
-            title="Top sender domains",
-            height=300,
-            margin={"t": 50, "b": 20},
-            yaxis={"autorange": "reversed"},
-        )
+        fig.update_layout(title="Top sender domains", yaxis={"autorange": "reversed"})
         _show_chart(fig, "dash_trend_domains")
 
 
+def render_tags(incident_id):
+    st.markdown("**Tags**")
+
+    with st.form(f"dash_tag_form_{incident_id}", clear_on_submit=True):
+        new_tag = st.text_input(
+            "Add a tag",
+            max_chars=30,
+            placeholder="phishing-bancaire",
+            key=f"dash_new_tag_{incident_id}",
+        )
+        add_clicked = st.form_submit_button("Add tag")
+
+    if add_clicked:
+        try:
+            added = add_tag(incident_id, new_tag)
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            if added:
+                st.success("Tag added.")
+            else:
+                st.info("This tag is already present.")
+
+    current = list_tags(incident_id)
+
+    if not current:
+        st.caption("No tags yet.")
+        return
+
+    st.text(" · ".join(current))
+
+    to_remove = st.selectbox("Remove a tag", current, key=f"dash_remove_tag_{incident_id}")
+
+    if st.button("Remove tag", key=f"dash_remove_tag_btn_{incident_id}"):
+        remove_tag(incident_id, to_remove)
+        st.rerun()
+
+
+def render_notes(incident_id):
+    st.markdown("**Investigation notes**")
+    st.caption("Les notes sont ajoutées à l'historique : elles ne peuvent être ni modifiées ni supprimées.")
+
+    with st.form(f"dash_note_form_{incident_id}", clear_on_submit=True):
+        body = st.text_area(
+            "New note",
+            max_chars=MAX_NOTE_LENGTH,
+            height=100,
+            key=f"dash_new_note_{incident_id}",
+        )
+        add_clicked = st.form_submit_button("Add note")
+
+    if add_clicked:
+        try:
+            add_note(incident_id, body)
+        except ValueError as exc:
+            st.error(str(exc))
+        else:
+            st.success("Note added.")
+
+    notes = list_notes(incident_id)
+
+    if not notes:
+        st.info("No notes yet.")
+        return
+
+    for note in notes:
+        st.caption(f"{note['author']} — {note['created_at']}")
+        st.text(note["body"])
+        st.divider()
+
+
 def render_dashboard():
-    # Appelé depuis app.py (onglet « Incidents ») : pas de st.title ici.
+    # Appelé depuis pages/2_SOC_Dashboard.py : pas de st.title ici.
     st.subheader("Gestion des incidents")
     st.caption("Security Operations Center — Incident Management")
 
@@ -140,7 +225,6 @@ def render_dashboard():
     critical = sum(i["risk_level"] == "CRITICAL" for i in incidents)
     high = sum(i["risk_level"] == "HIGH" for i in incidents)
     unresolved = sum(i["status"] in {"NEW", "INVESTIGATING"} for i in incidents)
-    
 
     st.markdown("**Security Overview**")
 
@@ -149,9 +233,12 @@ def render_dashboard():
     col2.metric("Critical", critical)
     col3.metric("High", high)
     col4.metric("Unresolved", unresolved)
-    
+
     st.divider()
     render_audit_integrity()
+
+    st.divider()
+    render_trends(incidents)
 
     st.divider()
     st.markdown("**Incident History**")
@@ -160,15 +247,29 @@ def render_dashboard():
         st.info("No incidents recorded yet.")
         return
 
-    status_filter = st.selectbox(
-        "Filter by status",
-        ["ALL"] + STATUS_OPTIONS,
-        key="dash_status_filter",
-    )
+    tags_map = list_tags_by_incident()
+    all_tags = sorted({tag for tags in tags_map.values() for tag in tags})
+
+    filter_col, tag_col = st.columns(2)
+
+    with filter_col:
+        status_filter = st.selectbox(
+            "Filter by status",
+            ["ALL"] + STATUS_OPTIONS,
+            key="dash_status_filter",
+        )
+
+    with tag_col:
+        tag_filter = st.selectbox(
+            "Filter by tag",
+            ["ALL"] + all_tags,
+            key="dash_tag_filter",
+        )
 
     filtered = [
         item for item in incidents
-        if status_filter == "ALL" or item["status"] == status_filter
+        if (status_filter == "ALL" or item["status"] == status_filter)
+        and (tag_filter == "ALL" or tag_filter in tags_map.get(item["id"], []))
     ]
 
     st.caption(f"Showing {len(filtered)} incidents")
@@ -182,6 +283,7 @@ def render_dashboard():
                 "Risk": item["risk_level"],
                 "Score": item["risk_score"],
                 "Status": item["status"],
+                "Tags": ", ".join(tags_map.get(item["id"], [])),
                 "Created": item["created_at"],
             }
             for item in filtered
@@ -214,9 +316,10 @@ def render_dashboard():
         st.error("Incident not found.")
         return
 
+    # Texte brut : sender et subject viennent de l'e-mail analysé (pas de Markdown).
     st.markdown(f"**Incident ID:** `{incident['id']}`")
-    st.markdown(f"**Sender:** {incident['sender']}")
-    st.markdown(f"**Subject:** {incident['subject']}")
+    st.text(f"Sender: {incident['sender']}")
+    st.text(f"Subject: {incident['subject']}")
 
     col1, col2 = st.columns(2)
     col1.metric("Risk Score", incident["risk_score"])
@@ -234,9 +337,10 @@ def render_dashboard():
                     f"**{finding.get('type', 'Unknown')}** "
                     f"— {finding.get('severity', 'UNKNOWN')}"
                 )
-                st.write(finding.get("description", ""))
+                st.text(finding.get("description", ""))
                 if finding.get("evidence"):
-                    st.caption(f"Evidence: {finding['evidence']}")
+                    st.caption("Evidence")
+                    st.code(finding["evidence"], language=None)
         else:
             st.info("No findings recorded.")
 
@@ -258,9 +362,10 @@ def render_dashboard():
         attachments = analysis.get("attachments", [])
         if attachments:
             for attachment in attachments:
-                st.write(f"Filename: {attachment.get('filename', 'unknown')}")
-                st.write(f"SHA-256: {attachment.get('sha256', '')}")
-                st.write(f"Size: {attachment.get('size', 0)} bytes")
+                st.caption("Filename")
+                st.code(attachment.get("filename", "unknown"), language=None)
+                st.text(f"SHA-256: {attachment.get('sha256', '')}")
+                st.text(f"Size: {attachment.get('size', 0)} bytes")
                 st.divider()
         else:
             st.info("No attachment information.")
@@ -281,16 +386,11 @@ def render_dashboard():
     )
 
     analyst_note = st.text_area(
-        "Analyst notes",
+        "Summary note",
         value=incident.get("analyst_note") or "",
         max_chars=5000,
         key=f"dash_note_{incident_id}",
     )
-    st.divider()
-    render_audit_integrity()
-
-    st.divider()
-    render_trends(incidents)
 
     if st.button("Save Investigation", type="primary", key=f"dash_save_{incident_id}"):
         success = update_incident_status(incident_id, new_status, analyst_note)
@@ -300,6 +400,14 @@ def render_dashboard():
             st.rerun()
         else:
             st.error("Could not update incident.")
+
+    st.divider()
+    render_tags(incident_id)
+
+    st.divider()
+    render_notes(incident_id)
+
+    st.divider()
 
     with st.expander("Audit Trail", expanded=True):
         events = list_audit_events(incident_id)
@@ -313,6 +421,9 @@ def render_dashboard():
                         f"{event['old_status'] or 'None'}"
                         f" → {event['new_status'] or 'None'}"
                     )
+
+                if event.get("detail"):
+                    st.caption(event["detail"])
 
                 st.caption(event["created_at"])
                 st.divider()
