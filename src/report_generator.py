@@ -1,4 +1,3 @@
-
 import hashlib
 import json
 import re
@@ -22,6 +21,10 @@ from reportlab.platypus import (
     PageBreak,
 )
 
+MAX_TAGS_IN_REPORT = 20
+MAX_NOTES_IN_REPORT = 200
+MAX_NOTE_CHARS = 5000
+
 
 def safe_text(value: Any, limit: int = 2000) -> str:
     """Escape untrusted text before inserting it into PDF paragraphs."""
@@ -31,6 +34,37 @@ def safe_text(value: Any, limit: int = 2000) -> str:
         return ""
 
     return escape(str(value)[:limit])
+
+
+def _normalize_tags(raw: Any) -> list[str]:
+    if not isinstance(raw, (list, tuple)):
+        return []
+
+    return [str(tag)[:50] for tag in raw[:MAX_TAGS_IN_REPORT]]
+
+
+def _normalize_notes(raw: Any) -> list[dict[str, Any]]:
+    """Notes de la plus ancienne à la plus récente, avec des champs bornés."""
+    if not isinstance(raw, (list, tuple)):
+        return []
+
+    notes: list[dict[str, Any]] = []
+
+    for item in raw:
+        if not isinstance(item, dict):
+            continue
+
+        notes.append({
+            "id": item.get("id"),
+            "author": str(item.get("author", ""))[:100],
+            "created_at": str(item.get("created_at", "")),
+            "sha256": str(item.get("body_sha256", "")),
+            "body": str(item.get("body", ""))[:MAX_NOTE_CHARS],
+        })
+
+    notes.sort(key=lambda note: note["id"] if isinstance(note["id"], int) else 0)
+
+    return notes[:MAX_NOTES_IN_REPORT]
 
 
 def build_report_data(incident: dict[str, Any]) -> dict[str, Any]:
@@ -60,6 +94,8 @@ def build_report_data(incident: dict[str, Any]) -> dict[str, Any]:
         "mitre_techniques": analysis.get("mitre_techniques", []),
         "attachments": analysis.get("attachments", []),
         "authentication": analysis.get("authentication", {}),
+        "tags": _normalize_tags(incident.get("tags")),
+        "notes": _normalize_notes(incident.get("notes")),
     }
 
 
@@ -120,6 +156,8 @@ def generate_pdf_report(incident: dict[str, Any]) -> bytes:
     )
     story.append(Spacer(1, 8))
 
+    tags = report_data["tags"]
+
     summary = [
         ["Incident ID", safe_text(incident_data["id"])],
         ["Subject", safe_text(incident_data["subject"])],
@@ -127,6 +165,7 @@ def generate_pdf_report(incident: dict[str, Any]) -> bytes:
         ["Risk Score", safe_text(incident_data["risk_score"]) + " / 100"],
         ["Risk Level", safe_text(incident_data["risk_level"])],
         ["Status", safe_text(incident_data["status"])],
+        ["Tags", safe_text(", ".join(tags)) if tags else "None"],
         ["Created At", safe_text(incident_data["created_at"])],
         ["Updated At", safe_text(incident_data["updated_at"])],
         ["Generated At", safe_text(report_data["generated_at"])],
@@ -268,6 +307,40 @@ def generate_pdf_report(incident: dict[str, Any]) -> bytes:
             styles["BodyText"],
         )
     )
+
+    story.append(
+        Paragraph("Investigation Notes", styles["SectionHeading"])
+    )
+
+    notes = report_data["notes"]
+
+    if notes:
+        for note in notes:
+            story.append(
+                Paragraph(
+                    f"<b>{safe_text(note['author'])}</b> - "
+                    f"{safe_text(note['created_at'])}",
+                    styles["BodyText"],
+                )
+            )
+            story.append(
+                Paragraph(
+                    safe_text(note["body"], MAX_NOTE_CHARS).replace("\n", "<br/>"),
+                    styles["BodyText"],
+                )
+            )
+            if note["sha256"]:
+                story.append(
+                    Paragraph(
+                        f"SHA-256: {safe_text(note['sha256'])}",
+                        styles["Code"],
+                    )
+                )
+            story.append(Spacer(1, 7))
+    else:
+        story.append(
+            Paragraph("No investigation notes recorded.", styles["BodyText"])
+        )
 
     story.append(Spacer(1, 16))
     story.append(
