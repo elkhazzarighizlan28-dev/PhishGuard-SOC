@@ -78,14 +78,14 @@ def render_audit_integrity():
         st.error(f"Intégrité des notes compromise{where} : {notes['reason']}")
 
 
-def render_trends(incidents):
+def render_trends(incidents, tags_map=None):
     st.markdown("**Trends**")
 
     if not incidents:
         st.info("Pas encore assez de données pour afficher des tendances.")
         return
 
-    trends = compute_trends(incidents)
+    trends = compute_trends(incidents, tags_map)
 
     c1, c2, c3 = st.columns(3)
     average = trends["average_score"]
@@ -139,6 +139,21 @@ def render_trends(incidents):
         ))
         fig.update_layout(title="Top sender domains", yaxis={"autorange": "reversed"})
         _show_chart(fig, "dash_trend_domains")
+
+    top_tags = trends["top_tags"]
+
+    if top_tags:
+        fig = go.Figure(go.Bar(
+            x=[count for _, count in top_tags],
+            y=[html.escape(tag) for tag, _ in top_tags],
+            orientation="h",
+            marker_color="#22c55e",
+        ))
+        fig.update_layout(
+            title=f'Top tags ({trends["tagged_incidents"]} tagged incidents)',
+            yaxis={"autorange": "reversed"},
+        )
+        _show_chart(fig, "dash_trend_tags")
 
 
 def render_tags(incident_id):
@@ -220,6 +235,7 @@ def render_dashboard():
     init_db()
 
     incidents = list_incidents(limit=1000)
+    tags_map = list_tags_by_incident()
 
     total = len(incidents)
     critical = sum(i["risk_level"] == "CRITICAL" for i in incidents)
@@ -238,7 +254,7 @@ def render_dashboard():
     render_audit_integrity()
 
     st.divider()
-    render_trends(incidents)
+    render_trends(incidents, tags_map)
 
     st.divider()
     st.markdown("**Incident History**")
@@ -247,7 +263,6 @@ def render_dashboard():
         st.info("No incidents recorded yet.")
         return
 
-    tags_map = list_tags_by_incident()
     all_tags = sorted({tag for tags in tags_map.values() for tag in tags})
 
     filter_col, tag_col = st.columns(2)
@@ -433,9 +448,15 @@ def render_dashboard():
     st.divider()
     st.markdown("**Incident Reports**")
 
+    report_incident = {
+        **incident,
+        "tags": list_tags(incident_id),
+        "notes": list_notes(incident_id),
+    }
+
     try:
-        pdf_content = generate_pdf_report(incident)
-        json_content = generate_json_report(incident)
+        pdf_content = generate_pdf_report(report_incident)
+        json_content = generate_json_report(report_incident)
     except Exception as exc:  # noqa: BLE001
         st.error(f"Could not generate reports: {exc}")
         return
