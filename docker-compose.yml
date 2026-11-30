@@ -1,0 +1,19 @@
+services:
+  phishguard:
+    build: .
+    image: phishguard-soc:local
+    # Accessible uniquement depuis cette machine : l'application n'a pas encore d'authentification.
+    ports:
+      - "127.0.0.1:8501:8501"
+    environment:
+      PHISHGUARD_TRUSTED_AUTHSERV_IDS: ${PHISHGUARD_TRUSTED_AUTHSERV_IDS:-}
+    volumes:
+      - phishguard-data:/app/data
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    restart: unless-stopped
+
+volumes:
+  phishguard-data:

@@ -1,0 +1,27 @@
+# Git et CI
+.git
+.github
+
+# Environnements virtuels et caches
+.venv
+.venv-1
+**/__pycache__
+*.pyc
+.pytest_cache
+
+# Données locales : ne jamais copier dans l'image
+data
+backups
+reports
+.env
+*.db
+
+# Sauvegardes manuelles
+*.bak
+*.before-fix
+
+# Inutile à l'exécution
+tests
+README.md
+Dockerfile
+docker-compose.yml
