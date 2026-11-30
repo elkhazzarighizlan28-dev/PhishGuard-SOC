@@ -9,11 +9,8 @@ services:
       PHISHGUARD_TRUSTED_AUTHSERV_IDS: ${PHISHGUARD_TRUSTED_AUTHSERV_IDS:-}
     volumes:
       - phishguard-data:/app/data
-    security_opt:
-      - no-new-privileges:true
     cap_drop:
       - ALL
-    restart: unless-stopped
 
 volumes:
   phishguard-data:
