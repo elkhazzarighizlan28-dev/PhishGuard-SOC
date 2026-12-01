@@ -3,6 +3,7 @@ import html
 import plotly.graph_objects as go
 import streamlit as st
 
+from src.auth import has_permission
 from src.incident_manager import (
     MAX_NOTE_LENGTH,
     add_note,
@@ -156,28 +157,29 @@ def render_trends(incidents, tags_map=None):
         _show_chart(fig, "dash_trend_tags")
 
 
-def render_tags(incident_id):
+def render_tags(incident_id, actor, can_edit):
     st.markdown("**Tags**")
 
-    with st.form(f"dash_tag_form_{incident_id}", clear_on_submit=True):
-        new_tag = st.text_input(
-            "Add a tag",
-            max_chars=30,
-            placeholder="phishing-bancaire",
-            key=f"dash_new_tag_{incident_id}",
-        )
-        add_clicked = st.form_submit_button("Add tag")
+    if can_edit:
+        with st.form(f"dash_tag_form_{incident_id}", clear_on_submit=True):
+            new_tag = st.text_input(
+                "Add a tag",
+                max_chars=30,
+                placeholder="phishing-bancaire",
+                key=f"dash_new_tag_{incident_id}",
+            )
+            add_clicked = st.form_submit_button("Add tag")
 
-    if add_clicked:
-        try:
-            added = add_tag(incident_id, new_tag)
-        except ValueError as exc:
-            st.error(str(exc))
-        else:
-            if added:
-                st.success("Tag added.")
+        if add_clicked:
+            try:
+                added = add_tag(incident_id, new_tag, actor=actor)
+            except ValueError as exc:
+                st.error(str(exc))
             else:
-                st.info("This tag is already present.")
+                if added:
+                    st.success("Tag added.")
+                else:
+                    st.info("This tag is already present.")
 
     current = list_tags(incident_id)
 
@@ -187,33 +189,37 @@ def render_tags(incident_id):
 
     st.text(" · ".join(current))
 
+    if not can_edit:
+        return
+
     to_remove = st.selectbox("Remove a tag", current, key=f"dash_remove_tag_{incident_id}")
 
     if st.button("Remove tag", key=f"dash_remove_tag_btn_{incident_id}"):
-        remove_tag(incident_id, to_remove)
+        remove_tag(incident_id, to_remove, actor=actor)
         st.rerun()
 
 
-def render_notes(incident_id):
+def render_notes(incident_id, actor, can_edit):
     st.markdown("**Investigation notes**")
     st.caption("Les notes sont ajoutées à l'historique : elles ne peuvent être ni modifiées ni supprimées.")
 
-    with st.form(f"dash_note_form_{incident_id}", clear_on_submit=True):
-        body = st.text_area(
-            "New note",
-            max_chars=MAX_NOTE_LENGTH,
-            height=100,
-            key=f"dash_new_note_{incident_id}",
-        )
-        add_clicked = st.form_submit_button("Add note")
+    if can_edit:
+        with st.form(f"dash_note_form_{incident_id}", clear_on_submit=True):
+            body = st.text_area(
+                "New note",
+                max_chars=MAX_NOTE_LENGTH,
+                height=100,
+                key=f"dash_new_note_{incident_id}",
+            )
+            add_clicked = st.form_submit_button("Add note")
 
-    if add_clicked:
-        try:
-            add_note(incident_id, body)
-        except ValueError as exc:
-            st.error(str(exc))
-        else:
-            st.success("Note added.")
+        if add_clicked:
+            try:
+                add_note(incident_id, body, actor=actor)
+            except ValueError as exc:
+                st.error(str(exc))
+            else:
+                st.success("Note added.")
 
     notes = list_notes(incident_id)
 
@@ -227,8 +233,11 @@ def render_notes(incident_id):
         st.divider()
 
 
-def render_dashboard():
+def render_dashboard(user):
     # Appelé depuis pages/2_SOC_Dashboard.py : pas de st.title ici.
+    actor = user["username"]
+    can_edit = has_permission(user["role"], "edit_incident")
+
     st.subheader("Gestion des incidents")
     st.caption("Security Operations Center — Incident Management")
 
@@ -388,39 +397,44 @@ def render_dashboard():
     st.divider()
     st.markdown("**Analyst Actions**")
 
-    current_index = (
-        STATUS_OPTIONS.index(incident["status"])
-        if incident["status"] in STATUS_OPTIONS else 0
-    )
+    if not can_edit:
+        st.info("Lecture seule : votre rôle ne permet pas de modifier cet incident.")
+    else:
+        current_index = (
+            STATUS_OPTIONS.index(incident["status"])
+            if incident["status"] in STATUS_OPTIONS else 0
+        )
 
-    new_status = st.selectbox(
-        "Update status",
-        STATUS_OPTIONS,
-        index=current_index,
-        key=f"dash_status_{incident_id}",
-    )
+        new_status = st.selectbox(
+            "Update status",
+            STATUS_OPTIONS,
+            index=current_index,
+            key=f"dash_status_{incident_id}",
+        )
 
-    analyst_note = st.text_area(
-        "Summary note",
-        value=incident.get("analyst_note") or "",
-        max_chars=5000,
-        key=f"dash_note_{incident_id}",
-    )
+        analyst_note = st.text_area(
+            "Summary note",
+            value=incident.get("analyst_note") or "",
+            max_chars=5000,
+            key=f"dash_note_{incident_id}",
+        )
 
-    if st.button("Save Investigation", type="primary", key=f"dash_save_{incident_id}"):
-        success = update_incident_status(incident_id, new_status, analyst_note)
+        if st.button("Save Investigation", type="primary", key=f"dash_save_{incident_id}"):
+            success = update_incident_status(
+                incident_id, new_status, analyst_note, actor=actor
+            )
 
-        if success:
-            st.success("Incident updated successfully.")
-            st.rerun()
-        else:
-            st.error("Could not update incident.")
+            if success:
+                st.success("Incident updated successfully.")
+                st.rerun()
+            else:
+                st.error("Could not update incident.")
 
     st.divider()
-    render_tags(incident_id)
+    render_tags(incident_id, actor, can_edit)
 
     st.divider()
-    render_notes(incident_id)
+    render_notes(incident_id, actor, can_edit)
 
     st.divider()
 

@@ -36,6 +36,7 @@ from urllib.parse import urlparse
 import streamlit as st
 
 from src.attachment_analyzer import analyze_attachments
+from src.auth_ui import require_login
 from src.detection_engine import analyze_email
 from src.email_parser import parse_email_bytes
 from src.incident_service import save_analysis_as_incident
@@ -212,6 +213,7 @@ st.set_page_config(
 )
 
 apply_style()
+user = require_login("analyze")
 
 
 # ============================================================
@@ -1408,7 +1410,9 @@ with tab_report:
     st.subheader("Gestion de l'incident")
     if st.button("Enregistrer comme incident", type="primary", key="save_incident"):
         try:
-            incident_id, created = save_analysis_as_incident(analysis, sha256, defang_text)
+            incident_id, created = save_analysis_as_incident(
+                analysis, sha256, defang_text, actor=user["username"]
+            )
         except Exception:  # noqa: BLE001
             log.exception("Enregistrement de l'incident impossible (sha256=%s)", sha256)
             st.error("Impossible d'enregistrer l'incident.")
