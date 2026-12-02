@@ -1,5 +1,8 @@
 services:
   phishguard:
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
     build: .
     image: phishguard-soc:local
     # ma 3ndouch "ports" : ghir l'WAF li ykdr ywsslo
@@ -9,14 +12,12 @@ services:
       PHISHGUARD_TRUSTED_AUTHSERV_IDS: ${PHISHGUARD_TRUSTED_AUTHSERV_IDS:-}
     volumes:
       - phishguard-data:/app/data
-    security_opt:
-      - no-new-privileges:true
     cap_drop:
       - ALL
-    restart: unless-stopped
 
   waf:
     image: owasp/modsecurity-crs:nginx
+    restart: unless-stopped
     depends_on:
       - phishguard
     ports:
@@ -26,9 +27,6 @@ services:
       PORT: "8080"
       PARANOIA: "1"
       MODSEC_RULE_ENGINE: DetectionOnly # bddlha l On mn b3d l'tuning
-    security_opt:
-      - no-new-privileges:true
-    restart: unless-stopped
 
 volumes:
   phishguard-data:
