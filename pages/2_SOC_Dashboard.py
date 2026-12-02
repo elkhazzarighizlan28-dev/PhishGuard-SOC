@@ -17,7 +17,6 @@ render_hero(
     "SOC",
 )
 
-render_dashboard("user") 
 import streamlit as st
 
 from src.auth_ui import require_login
@@ -39,5 +38,5 @@ render_hero(
     "Suivi des incidents, audit d'intégrité et tendances",
     "SOC",
 )
-
+user = require_login()
 render_dashboard(user)
