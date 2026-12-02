@@ -21,10 +21,11 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     environment:
+      ALLOWED_METHODS: "GET HEAD POST OPTIONS PUT DELETE"
       BACKEND: http://phishguard:8501
       PORT: "8080"
       PARANOIA: "1"
-      MODSEC_RULE_ENGINE: DetectionOnly
+      MODSEC_RULE_ENGINE: "On"
     restart: unless-stopped
 
 volumes:
