@@ -66,7 +66,7 @@ jobs:
         run: docker build -t phishguard-soc:ci .
 
       - name: Trivy - scan de l'image
-        uses: aquasecurity/trivy-action@VERSION
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           image-ref: phishguard-soc:ci
           format: table
@@ -75,7 +75,7 @@ jobs:
           exit-code: "1"
 
       - name: Trivy - scan du code (secrets + misconfig)
-        uses: aquasecurity/trivy-action@VERSION
+        uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
