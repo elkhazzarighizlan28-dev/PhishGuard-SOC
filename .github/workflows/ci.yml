@@ -54,3 +54,31 @@ jobs:
           done
           docker logs phishguard
           exit 1
+
+  security:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    needs: tests
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Build image
+        run: docker build -t phishguard-soc:ci .
+
+      - name: Trivy - scan de l'image
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: phishguard-soc:ci
+          format: table
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+
+      - name: Trivy - scan du code (secrets + misconfig)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          scanners: secret,misconfig
+          severity: CRITICAL,HIGH
+          exit-code: "1"
