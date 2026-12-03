@@ -2,15 +2,14 @@ services:
   phishguard:
     build: .
     image: phishguard-soc:local
-    # ma 3ndouch "ports" : ghir l'WAF li ykdr ywsslo
+    # Pas de "ports" : seul le WAF peut joindre l'application.
     expose:
       - "8501"
     environment:
       PHISHGUARD_TRUSTED_AUTHSERV_IDS: ${PHISHGUARD_TRUSTED_AUTHSERV_IDS:-}
     volumes:
       - phishguard-data:/app/data
-    security_opt:
-      - no-new-privileges:true
+    # no-new-privileges retiré : provoque "operation not permitted" avec Docker snap.
     cap_drop:
       - ALL
     restart: unless-stopped
@@ -22,12 +21,11 @@ services:
     ports:
       - "127.0.0.1:8080:8080"
     environment:
+      ALLOWED_METHODS: "GET HEAD POST OPTIONS PUT DELETE"
       BACKEND: http://phishguard:8501
       PORT: "8080"
       PARANOIA: "1"
-      MODSEC_RULE_ENGINE: DetectionOnly # bddlha l On mn b3d l'tuning
-    security_opt:
-      - no-new-privileges:true
+      MODSEC_RULE_ENGINE: "On"
     restart: unless-stopped
 
 volumes:

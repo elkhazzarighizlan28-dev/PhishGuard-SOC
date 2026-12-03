@@ -7,14 +7,22 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     STREAMLIT_BROWSER_GATHER_USAGE_STATS=false \
     STREAMLIT_SERVER_HEADLESS=true
 
+# Mises à jour de sécurité des paquets Debian (ex. libzstd1).
+RUN apt-get update \
+    && apt-get upgrade -y --no-install-recommends \
+    && rm -rf /var/lib/apt/lists/*
+
 # Utilisateur sans privilèges : l'application ne tourne jamais en root.
 RUN useradd --create-home --uid 10001 phishguard
 
 WORKDIR /app
 
 # Les dépendances d'abord : cette couche est mise en cache tant que requirements.txt ne change pas.
+# pip est désinstallé ensuite : inutile à l'exécution, et ses dépendances embarquées
+# (msgpack, urllib3) étaient signalées par Trivy.
 COPY requirements.txt .
-RUN pip install -r requirements.txt
+RUN pip install -r requirements.txt \
+    && pip uninstall -y pip
 
 COPY --chown=phishguard:phishguard app.py ./
 COPY --chown=phishguard:phishguard src ./src
