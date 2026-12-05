@@ -25,3 +25,7 @@ tests
 README.md
 Dockerfile
 docker-compose.yml
+
+dataset
+results
+scripts

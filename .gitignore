@@ -25,3 +25,6 @@ data/*.db
 backups/
 reports/
 .env
+# Jeu de test local (e-mails réels, ne jamais commiter)
+dataset/
+results/
