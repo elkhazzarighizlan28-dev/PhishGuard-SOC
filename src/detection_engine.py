@@ -226,13 +226,20 @@ def analyze_email(email: dict[str, Any]) -> dict[str, Any]:
     if urgency_finding is not None:
         findings.append(urgency_finding)
 
-    # 7. Calculate final risk score once.
+    # 7. Analyse attachments BEFORE the score is calculated.
+    for attachment in analyze_attachments(email.get("attachments", [])):
+        findings.extend(
+            Finding(**item)
+            for item in attachment["findings"]
+        )
+
+    # 8. Calculate final risk score once.
     score = min(
         100,
         sum(finding.score for finding in findings)
     )
 
-    # 8. Determine risk level.
+    # 9. Determine risk level.
     risk_level = "LOW"
 
     for level, minimum in RISK_THRESHOLDS:
@@ -245,14 +252,6 @@ def analyze_email(email: dict[str, Any]) -> dict[str, Any]:
         finding.to_dict()
         for finding in findings
     ]
-    attachment_results = analyze_attachments(
-            email.get("attachments", [])
-        )
-    
-    # Pièces jointes : à analyser AVANT le calcul du score.
-    for attachment in analyze_attachments(email.get("attachments", [])):
-        findings.extend(Finding(**item) for item in attachment["findings"])
-      
 
     return {
         "risk_score": score,
@@ -260,7 +259,4 @@ def analyze_email(email: dict[str, Any]) -> dict[str, Any]:
         "findings": legacy_findings,
         "total_findings": len(legacy_findings),
         "authentication": authentication,
-        
-
     }
-        
